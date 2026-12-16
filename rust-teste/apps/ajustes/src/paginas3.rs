@@ -2237,6 +2237,27 @@ pub fn experimental() -> Page {
 }
 
 // ================= a barra lateral
+// Os painéis que juntam subpáginas (menos entradas na lista, o mesmo conteúdo a um clique)
+/// Exibição: aparência, telas, papel de parede e protetor de tela num painel só
+pub fn exibicao() -> Page {
+    let mut p = Page::default();
+    p.groups.push(g(vec![
+        link("Aparência", || push_page("Aparência", aparencia), 1, 0x1C1C1E),
+        link("Telas", || push_page("Telas", telas), 0xE706, C_BLUE),
+        link("Imagem de Fundo", || push_page("Imagem de Fundo", fundo), 0xE771, C_TEAL),
+        link("Protetor de Tela", || push_page("Protetor de Tela", protetor), 0xE8B9, C_CYAN),
+    ], "", ""));
+    p
+}
+/// Contas e Nuvem: o iCloud e as contas de Internet juntos
+pub fn contas_hub() -> Page {
+    let mut p = Page::default();
+    p.groups.push(g(vec![
+        link("iCloud", || push_page("iCloud", nuvem), 0xE753, C_CYAN),
+        link("Contas de Internet", || push_page("Contas de Internet", contas_internet), '@' as u16, C_BLUE),
+    ], "", ""));
+    p
+}
 static ITEMS: Global<Vec<SideItem>> = Global::new(Vec::new());
 pub fn sidebar_items() -> &'static mut Vec<SideItem> {
     let items = ITEMS.get();
@@ -2246,46 +2267,57 @@ pub fn sidebar_items() -> &'static mut Vec<SideItem> {
     let battery = sys::has_battery().is_some();
     let it = |name: &str, glyph: u16, color: u32, b: fn() -> Page, group: i32, kw: &str, id: &str| SideItem { name: name.into(), glyph, color, build: Rc::new(b), group, keywords: kw.into(), id: id.into() };
     *items = vec![
-        it("Wi\u{2011}Fi", 0xE701, C_BLUE, wifi, 0, "wifi rede sem fio internet", "wifi"),
-        it("Bluetooth", 0xE702, C_BLUE, bluetooth, 0, "fone mouse teclado dispositivos", "bluetooth"),
-        it("Rede", 0xE774, C_BLUE, rede, 0, "ethernet internet ip firewall vpn proxy", "rede"),
-        it(if battery { "Bateria" } else { "Energia" }, if battery { 0xE83F } else { 0xE945 }, C_GREEN, energia, 0, "energia bateria repouso suspender modo desempenho", "energia"),
-        it("Geral", 0xE713, C_GRAY, geral, 1, "sobre atualização armazenamento data hora idioma início aplicativos apps instalados desinstalar windows update fuso horário região formato", "geral"),
-        it("Acessibilidade", 0xE776, C_BLUE, acessibilidade, 1, "narrador lupa legendas teclado de toque touch keyboard", "acessibilidade"),
-        it("Aparência", 1, 0x1C1C1E, aparencia, 1, "tema escuro claro destaque cor", "aparencia"),
-        it("Mesa e Dock", 0xE7F4, 0x1C1C1E, mesa_dock, 1, "dock tamanho ampliação ocultar janelas área de trabalho espaços workspaces animações", "dock"),
-        it("Telas", 0xE706, C_BLUE, telas, 1, "monitor brilho resolução escala night shift luz noturna hdr rotação orientação display", "telas"),
-        it("Central de Controle", 0xE9E9, C_GRAY, central_controle, 1, "barra de menus relógio ícones microfone câmera teclado de toque touch keyboard", "central"),
-        it("Ilha Dinâmica", 0xE7F4, 0x1C1C1E, ilha_dinamica, 1, "notch ilha dinâmica música timer copiado estante", "ilha"),
-        it("Apple Intelligence e Siri", 0xE720, C_PURPLE, inteligencia, 1, "copilot fala voz assistente", "inteligencia"),
-        it("Spotlight", 0xE721, C_GRAY, spotlight, 1, "pesquisa busca índice atalhos palavra-chave keyword shortcuts", "spotlight"),
-        it("Imagem de Fundo", 0xE771, C_TEAL, fundo, 1, "papel de parede wallpaper", "fundo"),
-        it("Protetor de Tela", 0xE8B9, C_CYAN, protetor, 1, "proteção de tela", "protetor"),
-        it("Notificações", 0xEA8F, C_RED, notificacoes, 2, "avisos alertas notificações dos apps tela bloqueada dicas", "notificacoes"),
-        it("Som", 0xE767, C_PINK, som, 2, "volume saída entrada alto-falante microfone mixer volume por app", "som"),
-        it("Foco", 0xE708, C_INDIGO, foco, 2, "não incomodar", "foco"),
-        it("Tempo de Uso", 0xE916, C_INDIGO, tempo_uso, 2, "família limites", "tempo"),
-        it("Tela Bloqueada", 0xE72E, 0x1C1C1E, tela_bloqueada, 3, "bloqueio senha protetor", "bloqueio"),
-        it("Privacidade e Segurança", 0xE8D7, C_BLUE, privacidade, 3, "localização câmera microfone permissões segurança contatos calendário fotos documentos anúncios publicidade diagnóstico", "privacidade"),
-        it("Touch ID e Senha", 0xE928, C_PINK, senha, 3, "windows hello digital pin senha", "senha"),
-        it("Usuários e Grupos", 0xE716, C_BLUE, usuarios, 3, "contas usuários", "usuarios"),
+        // A ordem vai do que se usa mais para o que se mexe raramente; os grupos são as famílias.
+        it("Geral", 0xE713, C_GRAY, geral, 0, "sobre atualização armazenamento data hora idioma início aplicativos apps instalados desinstalar windows update fuso horário região formato", "geral"),
+        it("Wi\u{2011}Fi", 0xE701, C_BLUE, wifi, 1, "wifi rede sem fio internet conexão", "wifi"),
+        it("Bluetooth", 0xE702, C_BLUE, bluetooth, 1, "fone mouse teclado dispositivos aparelhos parear", "bluetooth"),
+        it("Rede", 0xE774, C_BLUE, rede, 1, "ethernet internet ip firewall vpn proxy dns", "rede"),
+        it("Exibição", 0xE706, C_BLUE, exibicao, 2, "tela aparência tema escuro claro destaque cor fundo papel de parede protetor brilho resolução escala monitor display wallpaper", "exibicao"),
+        it("Mesa e Dock", 0xE7F4, 0x1C1C1E, mesa_dock, 2, "dock tamanho ampliação ocultar janelas área de trabalho espaços workspaces animações", "dock"),
+        it("Central de Controle", 0xE9E9, C_GRAY, central_controle, 2, "barra de menus relógio ícones microfone câmera teclado de toque touch keyboard", "central"),
+        it("Ilha Dinâmica", 0xE7F4, 0x1C1C1E, ilha_dinamica, 2, "notch ilha dinâmica música timer copiado estante", "ilha"),
+        it("Spotlight", 0xE721, C_GRAY, spotlight, 2, "pesquisa busca índice atalhos palavra-chave keyword shortcuts", "spotlight"),
+        it("Som", 0xE767, C_PINK, som, 3, "volume saída entrada alto-falante microfone mixer volume por app", "som"),
+        it("Notificações", 0xEA8F, C_RED, notificacoes, 3, "avisos alertas notificações dos apps tela bloqueada dicas", "notificacoes"),
+        it("Foco", 0xE708, C_INDIGO, foco, 3, "não incomodar concentração", "foco"),
+        it("Tempo de Uso", 0xE916, C_INDIGO, tempo_uso, 3, "família limites tela", "tempo"),
+        it("Contas e Nuvem", 0xE753, C_CYAN, contas_hub, 4, "contas iCloud nuvem backup OneDrive e-mail internet usuário", "contas"),
+        it("Apple Intelligence e Siri", 0xE720, C_PURPLE, inteligencia, 4, "copilot fala voz assistente", "inteligencia"),
         it("Game Center", 0xE7FC, C_GREEN, jogos, 4, "jogos xbox", "jogos"),
-        it("iCloud", 0xE753, C_CYAN, nuvem, 4, "onedrive nuvem backup", "nuvem"),
-        it("Contas de Internet", '@' as u16, C_BLUE, contas_internet, 4, "email e-mail contas", "contas"),
-        it("Teclado", 0xE765, C_GRAY, teclado, 5, "repetição teclas digitação fontes de entrada idioma do teclado layout correção ortográfica sugestões teclado de toque touch keyboard", "teclado"),
-        it("Mouse", 0xE962, C_GRAY, crate::mouse::page, 5, "rastreamento clique rolagem", "mouse"),
-        it("Trackpad", 0xEFA5, C_GRAY, trackpad, 5, "touchpad gestos", "trackpad"),
-        it("Impressoras e Scanners", 0xE749, C_GRAY, crate::impressoras::page, 5, "imprimir scanner", "impressoras"),
-        it("Experimental", 0xE945, C_ORANGE, experimental, 6, "experimental teste beta barra de título botões shell login", "experimental"),
+        it("Tela Bloqueada", 0xE72E, 0x1C1C1E, tela_bloqueada, 5, "bloqueio senha protetor", "bloqueio"),
+        it("Touch ID e Senha", 0xE928, C_PINK, senha, 5, "windows hello digital pin senha", "senha"),
+        it("Privacidade e Segurança", 0xE8D7, C_BLUE, privacidade, 5, "localização câmera microfone permissões segurança contatos calendário fotos documentos anúncios publicidade diagnóstico", "privacidade"),
+        it("Usuários e Grupos", 0xE716, C_BLUE, usuarios, 5, "contas usuários", "usuarios"),
+        it("Acessibilidade", 0xE776, C_BLUE, acessibilidade, 6, "narrador lupa legendas teclado de toque touch keyboard", "acessibilidade"),
+        it("Teclado", 0xE765, C_GRAY, teclado, 6, "repetição teclas digitação fontes de entrada idioma do teclado layout correção ortográfica sugestões teclado de toque touch keyboard", "teclado"),
+        it("Mouse", 0xE962, C_GRAY, crate::mouse::page, 6, "rastreamento clique rolagem", "mouse"),
+        it("Trackpad", 0xEFA5, C_GRAY, trackpad, 6, "touchpad gestos", "trackpad"),
+        it("Impressoras e Scanners", 0xE749, C_GRAY, crate::impressoras::page, 6, "imprimir scanner", "impressoras"),
+        it(if battery { "Bateria" } else { "Energia" }, if battery { 0xE83F } else { 0xE945 }, C_GREEN, energia, 7, "energia bateria repouso suspender modo desempenho", "energia"),
+        it("Experimental", 0xE945, C_ORANGE, experimental, 7, "experimental teste beta barra de título botões shell login", "experimental"),
         it("Conta Apple", 0xE77B, C_GRAY, conta, 9, "conta usuário perfil", "conta"),
     ];
     items
+}
+/// nome de cada família da barra lateral (mostrado nos filtros da busca)
+pub fn grupo_nome(grupo: i32) -> &'static str {
+    match grupo {
+        0 => "Sistema",
+        1 => "Conexões",
+        2 => "Tela e mesa",
+        3 => "Som e avisos",
+        4 => "Contas e apps",
+        5 => "Segurança",
+        6 => "Acessibilidade e aparelhos",
+        _ => "Outros",
+    }
 }
 /// SF Symbol usado no Ajustes do Sequoia para cada item (nome do .svg em icones\simbolos)
 pub fn symbol_for(label: &str) -> String {
     const M: &[(&str, &str)] = &[
         ("Wi\u{2011}Fi", "wifi"), ("Rede", "globe"), ("Energia", "bolt.fill"), ("Bateria", "battery.100percent"),
         ("Geral", "gearshape.fill"), ("Experimental", "sparkles"), ("Acessibilidade", "accessibility"), ("Aparência", "circle.lefthalf.filled"),
+        ("Exibição", "display"), ("Contas e Nuvem", "icloud.fill"),
         ("Apple Intelligence e Siri", "apple.intelligence"), ("Siri", "apple.intelligence"), ("Assistente e Fala", "apple.intelligence"), ("Central de Controle", "switch.2"),
         ("Ilha Dinâmica", "menubar.dock.rectangle"), ("Mostrar o uso do microfone e da câmera", "microphone.fill"),
         ("Mesa e Dock", "dock.rectangle"), ("Telas", "sun.max.fill"), ("Protetor de Tela", "photo.on.rectangle.angled"),

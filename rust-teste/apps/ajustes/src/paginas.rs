@@ -633,7 +633,7 @@ pub fn sobre() -> Page {
         p.groups.push(g(vec![value_s("Windows", &i.windows), value_s("Compilação", &i.build)], "Sistema", ""));
     }
     let mode = sys::current_resolution(None);
-    p.groups.push(g(vec![button("Tela", "Ajustes de Telas…", || crate::select_side_id("telas"), &cf!("%d × %d", mode.w, mode.h))], "Telas", ""));
+    p.groups.push(g(vec![button("Tela", "Ajustes de Telas…", || { crate::w_mapa::abrir("telas"); }, &cf!("%d × %d", mode.w, mode.h))], "Telas", ""));
     let mut disks = Vec::new();
     for d in sys::disks() {
         let name = if d.label.is_empty() { d.root.clone() } else { format!("{} ({})", d.label, &d.root[..2]) };

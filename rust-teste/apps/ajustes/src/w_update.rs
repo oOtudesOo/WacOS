@@ -293,7 +293,7 @@ pub fn opcionais() -> Page {
     update_list(false)
 }
 
-fn desinstalar() -> Page {
+pub fn desinstalar() -> Page {
     update_list(true)
 }
 

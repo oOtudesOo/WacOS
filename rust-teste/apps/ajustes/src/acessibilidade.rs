@@ -160,6 +160,21 @@ fn subpage(rows: Vec<Row>, fallback: &str) -> Page {
 fn sublink(title: &'static str, f: fn() -> Page, icon: u16, color: u32) -> Row {
     link(title, move || push_page(title, f), icon, color)
 }
+/// as subpáginas de Acessibilidade (entram na busca)
+pub fn subpaginas() -> Vec<(&'static str, fn() -> Page)> {
+    vec![
+        ("Narrador", narrator),
+        ("Lupa", magnifier),
+        ("Tela", display),
+        ("Tamanho do Texto", text_size),
+        ("Filtros de Cor", color_filters),
+        ("Áudio", audio),
+        ("Legendas", captions),
+        ("Controle por Voz", voice),
+        ("Teclado", keyboard),
+        ("Ponteiro do Mouse", pointer),
+    ]
+}
 
 pub fn page() -> Page {
     Page {

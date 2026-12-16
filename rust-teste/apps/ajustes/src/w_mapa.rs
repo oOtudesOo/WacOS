@@ -17,6 +17,8 @@ pub enum Sub {
     HistoricoWU,
     OpcoesWU,
     OpcionaisWU,
+    /// Telas e, por cima, Gráficos
+    Graficos,
 }
 use Sub::*;
 
@@ -53,14 +55,20 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
         ("airdrop", "geral", Pagina("AirDrop e Continuidade", crate::w_mac::airdrop)),
         ("compartilhamento", "geral", Pagina("Compartilhamento", crate::w_mac::compartilhamento)),
         ("senhas", "geral", Pagina("Preenchimento Automático e Senhas", crate::w_mac::senhas)),
-        ("graficos", "telas", Pagina("Gráficos", crate::w_tela::graficos)),
+        ("graficos", "exibicao", Graficos),
         ("redesconhecidas", "wifi", Pagina("Redes Conhecidas", crate::w_rede::redes_conhecidas)),
+        // Os ids que agora são subpáginas de um painel maior (Exibição, Contas e Nuvem)
+        ("aparencia", "exibicao", Pagina("Aparência", crate::paginas::aparencia)),
+        ("telas", "exibicao", Pagina("Telas", crate::paginas3::telas)),
+        ("fundo", "exibicao", Pagina("Imagem de Fundo", crate::paginas3::fundo)),
+        ("protetor", "exibicao", Pagina("Protetor de Tela", crate::paginas3::protetor)),
+        ("nuvem", "contas", Pagina("iCloud", crate::paginas3::nuvem)),
         // Sistema
-        ("ms-settings:display", "telas", Nada),
-        ("ms-settings:screenrotation", "telas", Nada),
-        ("ms-settings:nightlight", "telas", Nada),
-        ("ms-settings:display-advancedgraphics", "telas", Pagina("Gráficos", crate::w_tela::graficos)),
-        ("ms-settings:project", "telas", Nada),
+        ("ms-settings:display", "exibicao", Pagina("Telas", crate::paginas3::telas)),
+        ("ms-settings:screenrotation", "exibicao", Pagina("Telas", crate::paginas3::telas)),
+        ("ms-settings:nightlight", "exibicao", Pagina("Telas", crate::paginas3::telas)),
+        ("ms-settings:display-advancedgraphics", "exibicao", Graficos),
+        ("ms-settings:project", "exibicao", Pagina("Telas", crate::paginas3::telas)),
         ("ms-settings:sound", "som", Nada),
         ("ms-settings:apps-volume", "som", Nada),
         ("ms-settings:notifications", "notificacoes", Nada),
@@ -106,12 +114,12 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
         ("ms-settings:availablenetworks", "wifi", Nada),
         ("ms-settings:network-proxy", "rede", proxy),
         // Personalização
-        ("ms-settings:personalization", "fundo", Nada),
-        ("ms-settings:personalization-background", "fundo", Nada),
-        ("ms-settings:personalization-colors", "aparencia", Nada),
-        ("ms-settings:colors", "aparencia", Nada),
-        ("ms-settings:themes", "aparencia", Nada),
-        ("ms-settings:fonts", "aparencia", Nada),
+        ("ms-settings:personalization", "exibicao", Pagina("Imagem de Fundo", crate::paginas3::fundo)),
+        ("ms-settings:personalization-background", "exibicao", Pagina("Imagem de Fundo", crate::paginas3::fundo)),
+        ("ms-settings:personalization-colors", "exibicao", Pagina("Aparência", crate::paginas::aparencia)),
+        ("ms-settings:colors", "exibicao", Pagina("Aparência", crate::paginas::aparencia)),
+        ("ms-settings:themes", "exibicao", Pagina("Aparência", crate::paginas::aparencia)),
+        ("ms-settings:fonts", "exibicao", Pagina("Aparência", crate::paginas::aparencia)),
         ("ms-settings:lockscreen", "bloqueio", Nada),
         ("ms-settings:personalization-start", "dock", Nada),
         ("ms-settings:taskbar", "dock", Nada),
@@ -129,13 +137,13 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
         // Contas
         ("ms-settings:yourinfo", "conta", Nada),
         ("ms-settings:accounts", "conta", Nada),
-        ("ms-settings:emailandaccounts", "contas", Nada),
-        ("ms-settings:workplace", "contas", Nada),
+        ("ms-settings:emailandaccounts", "contas", Pagina("Contas de Internet", crate::paginas3::contas_internet)),
+        ("ms-settings:workplace", "contas", Pagina("Contas de Internet", crate::paginas3::contas_internet)),
         ("ms-settings:signinoptions", "senha", Nada),
         ("ms-settings:otherusers", "usuarios", Nada),
         ("ms-settings:family-group", "tempo", Nada),
-        ("ms-settings:backup", "nuvem", Nada),
-        ("ms-settings:sync", "nuvem", Nada),
+        ("ms-settings:backup", "contas", Pagina("iCloud", crate::paginas3::nuvem)),
+        ("ms-settings:sync", "contas", Pagina("iCloud", crate::paginas3::nuvem)),
         // Hora e idioma
         ("ms-settings:dateandtime", "geral", hora),
         ("ms-settings:regionlanguage", "geral", idioma),
@@ -210,6 +218,10 @@ pub fn abre_sub(id: &str) -> bool {
     match sub {
         Nada => return false,
         Pagina(t, f) => push_page(t, f),
+        Graficos => {
+            push_page("Telas", crate::paginas3::telas);
+            push_page("Gráficos", crate::w_tela::graficos);
+        }
         Privacidade(cap) => return crate::w_priv::abre(cap),
         Armazenamento => crate::storage::open(),
         Instalados => {
