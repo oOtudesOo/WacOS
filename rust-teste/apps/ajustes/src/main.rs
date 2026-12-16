@@ -1712,7 +1712,13 @@ fn painel_monta(k: usize) -> BuscaPainel {
             if grupo_d.trim().is_empty() && rotulo_d.trim().is_empty() && resto_d.trim().is_empty() {
                 continue;
             }
-            linhas.push(BuscaLinha { gi, ri, grupo: g.title.clone(), rotulo: r.label.clone(), rotulo_d, grupo_d, resto_d });
+            // linha sem rótulo (as Custom desenham o texto por conta própria): usa o título do grupo
+            let rotulo = if r.label.is_empty() {
+                if g.title.is_empty() { it.name.clone() } else { g.title.clone() }
+            } else {
+                r.label.clone()
+            };
+            linhas.push(BuscaLinha { gi, ri, grupo: g.title.clone(), rotulo, rotulo_d, grupo_d, resto_d });
         }
     }
     BuscaPainel { nome, linhas }
