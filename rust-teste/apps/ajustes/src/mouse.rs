@@ -344,7 +344,7 @@ fn set_dword(action: SYSTEM_PARAMETERS_INFO_ACTION, value: u32) {
     sys::spi_set(action, 0, Some(value as usize as *mut _));
 }
 
-fn advanced() -> Page {
+pub fn advanced() -> Page {
     let mut hold = number(
         "Tempo para travar o clique",
         (200, 2200),
@@ -630,7 +630,7 @@ fn scroll_direction() -> Row {
     row
 }
 
-fn hardware() -> Page {
+pub fn hardware() -> Page {
     let mut groups = Vec::new();
     if let Some(devices) = Devices::present() {
         for device in devices.entries() {

@@ -5,7 +5,7 @@
 //! desfocada por baixo da busca e da barra de ferramentas no Tahoe, a sombra própria e o acrílico do DWM atrás da
 //! lateral do Sequoia); aqui a lateral e o painel de vidro do Tahoe levam a cor do vidro, chapada, e a barra de cima é
 //! opaca. A rolagem anda num temporizador (o C++ espera cada quadro do compositor com o DwmFlush numa thread).
-//!   WacOSSettings.exe [--pagina=<id>|ms-settings:...] [--nova-janela] [--foto <pasta> [--tema=sequoia|tahoe|golden|leopard] [--escuro]]
+//!   WacOSSettings.exe [--pagina=<id>|ms-settings:...] [--nova-janela] [--foto <pasta> [--tema=sequoia|tahoe|golden|leopard] [--escuro] [--busca=<texto>] [--resultado=<n>] [--idioma=<código>] [--textos-faltando=<arquivo>]]
 #![windows_subsystem = "windows"]
 
 mod acessibilidade;
@@ -231,6 +231,8 @@ enum H {
     Back,
     Fwd,
     Search,
+    SearchLimpar,
+    BuscaRecente,
     Side,
     Account,
     Row,
@@ -337,6 +339,8 @@ struct App {
     side_h: f32,
     search: TextField,
     search_focus: bool,
+    /// a lista de resultados está no conteúdo (false: a página normal, mesmo com texto na busca)
+    busca_resultados: bool,
     caret_at: u32,
     sheet: Sheet,
     hits: Vec<Hit>,
@@ -603,6 +607,43 @@ pub fn text_raw(c: &Ctx, s: &str, r: RectF, tf: &IDWriteTextFormat, cor: Cor) {
     unsafe {
         c.br.SetColor(&cor);
         c.rt.DrawText(&w(s), tf, &r, &c.br, D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL);
+    }
+}
+/// como text(), mas pinta na cor de destaque os trechos que casam com as palavras da busca
+fn text_realce(c: &Ctx, s: &str, r: RectF, tf: &IDWriteTextFormat, cor: Cor, cor_destaque: Cor, palavras: &[String]) {
+    anota_sem_traducao(s);
+    let t = tr(s);
+    let marcas = achados(&t, palavras);
+    if marcas.is_empty() {
+        text_raw(c, &t, r, tf, cor);
+        return;
+    }
+    let mut partes: Vec<(usize, usize, bool)> = Vec::new();
+    let mut pos = 0;
+    for (a, b) in marcas {
+        if pos < a {
+            partes.push((pos, a, false));
+        }
+        partes.push((a, b, true));
+        pos = b;
+    }
+    if pos < t.len() {
+        partes.push((pos, t.len(), false));
+    }
+    let mut x = r.left;
+    for (a, b, casou) in partes {
+        let seg = &t[a..b];
+        let w_ = text_width_literal(seg, tf);
+        text_raw(c, seg, rf(x, r.top, x + w_ + 1.0, r.bottom), tf, if casou { cor_destaque } else { cor });
+        x += w_;
+    }
+}
+/// o texto de uma linha do Ajustes: com o realce da busca quando houver
+fn row_texto(c: &Ctx, r: &Row, s: &str, rc: RectF, tf: &IDWriteTextFormat, cor: Cor) {
+    if r.realce.is_empty() {
+        text(c, s, rc, tf, cor);
+    } else {
+        text_realce(c, s, rc, tf, cor, c.accent, &r.realce);
     }
 }
 static TEXT_W_CACHE: Global<Option<HashMap<(usize, usize, String), f32>>> = Global::new(None);
@@ -1278,6 +1319,13 @@ fn show_page() {
     if a().slider_preview.is_some() {
         finish_slider(false);
     }
+    if a().busca_resultados && !leo() {
+        // com a lista de resultados na tela, o conteúdo é ela (a barra lateral mostra os painéis)
+        let mut p = pagina_resultados();
+        p.title = tr("Resultados");
+        a().page = Rc::new(p);
+        return;
+    }
     let items = sidebar_items();
     let e = &mut a().hist[a().hist_at as usize];
     if e.side < 0 || e.side as usize >= items.len() {
@@ -1295,6 +1343,13 @@ fn show_page() {
 fn select_side(i: usize) {
     if i >= sidebar_items().len() {
         return;
+    }
+    if !a().search.is_empty() {
+        // navegar pela lista (ou por um resultado) fecha a busca
+        anota_busca();
+        a().search.set_text("", false);
+        a().search_focus = false;
+        atualiza_busca();
     }
     if a().leo_all {
         // Leopard: abriu um painel
@@ -1328,68 +1383,621 @@ fn go(delta: i32) {
     if to < 0 || to as usize >= a().hist.len() {
         return;
     }
+    if !a().search.is_empty() {
+        if a().busca_resultados {
+            if delta > 0 {
+                // indo para um resultado aberto: mantém a busca
+                a().busca_resultados = false;
+                a().hist_at = to;
+                show_page();
+                a().scroll_s.snap(0.0);
+                invalidate();
+                return;
+            }
+            // voltando da lista de resultados: fecha a busca
+            a().search.set_text("", false);
+            a().search_focus = false;
+            atualiza_busca();
+        } else if delta < 0 {
+            // voltando de um resultado aberto: volta para a lista, com ele escolhido
+            a().hist_at = to;
+            if RESULTADOS.get().is_empty() {
+                atualiza_busca(); // o índice pode ter sido limpo: refaz
+            }
+            a().busca_resultados = true;
+            *RESULTADO_SEL.get() = *ULTIMO_RESULTADO.get();
+            let mut pg = pagina_resultados();
+            pg.title = tr("Resultados");
+            a().page = Rc::new(pg);
+            if let Some((gi, ri)) = ULTIMO_RESULTADO.get().and_then(resultado_linha) {
+                *ROLA_PARA_LINHA.get() = Some((gi, ri));
+            }
+            a().scroll_s.snap(0.0);
+            invalidate();
+            return;
+        }
+    }
     a().hist_at = to;
     show_page();
     a().scroll_s.snap(0.0);
     invalidate();
 }
-// Issue #292: a busca só olhava o nome do painel e umas palavras-chave; "gênio" não achava a opção do efeito. Agora
-// cada painel é montado uma vez (na primeira busca) e entram no texto procurado os títulos dos grupos, os rótulos, as
-// descrições e as opções de cada linha, no português do código e na língua do WacOS.
-static SIDE_TEXTO: Global<Vec<Option<String>>> = Global::new(Vec::new());
-fn texto_do_painel(i: usize) -> String {
-    let items = sidebar_items();
-    let cache = SIDE_TEXTO.get();
-    if cache.len() != items.len() {
-        *cache = vec![None; items.len()];
+// ================= Busca
+// Cada painel é montado uma vez e guardado em pedaços: o nome (com as palavras-chave) e cada linha
+// (título do grupo, rótulo, descrição, opções), já em minúsculas e sem acentos. A digitação filtra a
+// barra lateral e mostra, no conteúdo, as linhas que casam, agrupadas por painel. Todos os termos
+// digitados precisam aparecer ("wifi senha" acha as linhas que falam das duas coisas).
+#[derive(Clone)]
+struct BuscaLinha {
+    gi: usize,
+    ri: usize,
+    grupo: String,
+    rotulo: String,
+    /// os textos da linha já dobrados, por campo (para a pertinência e o realce)
+    rotulo_d: String,
+    grupo_d: String,
+    resto_d: String,
+}
+struct BuscaPainel {
+    nome: String,
+    linhas: Vec<BuscaLinha>,
+}
+/// uma página indexável: um painel da barra lateral ou uma subpágina dele
+#[derive(Clone)]
+struct FonteBusca {
+    raiz: usize,
+    /// subpáginas a abrir depois da raiz, em ordem (a última é a página indexada)
+    caminho: Vec<(&'static str, fn() -> Page)>,
+}
+static FONTES: Global<Vec<FonteBusca>> = Global::new(Vec::new());
+static INDICE: Global<Vec<Option<BuscaPainel>>> = Global::new(Vec::new());
+/// o nome (com as palavras-chave) de cada painel da barra lateral, dobrado (o filtro da lista)
+static NOME_RAIZ: Global<Vec<String>> = Global::new(Vec::new());
+struct Resultado {
+    fonte: usize,
+    gi: usize,
+    ri: usize,
+    /// pertinência: quanto maior, mais perto do que foi digitado
+    pts: i32,
+    rotulo: String,
+    grupo: String,
+}
+static RESULTADOS: Global<Vec<Resultado>> = Global::new(Vec::new());
+/// linha que deve aparecer na tela depois de abrir um resultado
+static ROLA_PARA_LINHA: Global<Option<(usize, usize)>> = Global::new(None);
+/// resultado escolhido com as setas (a lista de resultados)
+static RESULTADO_SEL: Global<Option<usize>> = Global::new(None);
+/// o último resultado aberto: voltar leva de volta à lista, com ele escolhido
+static ULTIMO_RESULTADO: Global<Option<usize>> = Global::new(None);
+/// linha a piscar por alguns segundos depois de abrir um resultado: (quando, grupo, linha)
+static DESTAQUE: Global<Option<(std::time::Instant, usize, usize)>> = Global::new(None);
+
+/// minúsculas e sem acentos: "wifi" acha "Wi‑Fi" e "parametre" acha "parâmetro". None = separador que some.
+fn dobra_char(l: char) -> Option<(char, Option<char>)> {
+    Some(match l {
+        'á' | 'à' | 'â' | 'ã' | 'ä' | 'å' => ('a', None),
+        'é' | 'è' | 'ê' | 'ë' => ('e', None),
+        'í' | 'ì' | 'î' | 'ï' => ('i', None),
+        'ó' | 'ò' | 'ô' | 'õ' | 'ö' => ('o', None),
+        'ú' | 'ù' | 'û' | 'ü' => ('u', None),
+        'ç' => ('c', None),
+        'ñ' => ('n', None),
+        'ý' | 'ÿ' => ('y', None),
+        'œ' => ('o', Some('e')),
+        'æ' => ('a', Some('e')),
+        // separadores somem: "Wi‑Fi" vira "wifi" e "e-mail" vira "email" na comparação
+        '-' | '.' | '_' | '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2212}' => return None,
+        _ => (l, None),
+    })
+}
+fn dobra(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        for l in c.to_lowercase() {
+            if let Some((x, y)) = dobra_char(l) {
+                out.push(x);
+                if let Some(y) = y {
+                    out.push(y);
+                }
+            }
+        }
     }
-    if let Some(t) = &cache[i] {
-        return t.clone();
+    out
+}
+/// como dobra, mas guarda de onde veio cada letra (bytes no texto original): para pintar o que casou
+fn dobra_com_mapa(s: &str) -> (String, Vec<(usize, usize)>) {
+    let mut out = String::with_capacity(s.len());
+    let mut mapa = Vec::with_capacity(s.len());
+    for (i, c) in s.char_indices() {
+        let fim = i + c.len_utf8();
+        for l in c.to_lowercase() {
+            if let Some((x, y)) = dobra_char(l) {
+                // o mapa é por byte (o índice do find é em bytes): cada byte aponta para o original
+                out.push(x);
+                for _ in 0..x.len_utf8() {
+                    mapa.push((i, fim));
+                }
+                if let Some(y) = y {
+                    out.push(y);
+                    for _ in 0..y.len_utf8() {
+                        mapa.push((i, fim));
+                    }
+                }
+            }
+        }
     }
-    let mut t = String::new();
-    let mut add = |s: &str| {
-        if s.is_empty() {
+    (out, mapa)
+}
+/// trechos (bytes) de s que casam com as palavras, sem acento nem caixa, já juntos e em ordem
+fn achados(s: &str, palavras: &[String]) -> Vec<(usize, usize)> {
+    let (dobrado, mapa) = dobra_com_mapa(s);
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for p in palavras {
+        if p.is_empty() {
+            continue;
+        }
+        let mut de = 0;
+        while let Some(k) = dobrado.get(de..).and_then(|t| t.find(p.as_str())) {
+            let (a, b) = (de + k, de + k + p.len());
+            if a < mapa.len() && b > a {
+                out.push((mapa[a].0, mapa[b - 1].1));
+            }
+            de = b;
+        }
+    }
+    out.sort();
+    let mut junto: Vec<(usize, usize)> = Vec::new();
+    for (a, b) in out {
+        match junto.last_mut() {
+            Some((_, bb)) if a <= *bb => *bb = (*bb).max(b),
+            _ => junto.push((a, b)),
+        }
+    }
+    junto
+}
+fn dobra_mais(t: &mut String, s: &str) {
+    if s.is_empty() {
+        return;
+    }
+    t.push(' ');
+    t.push_str(&dobra(s));
+    let tr_ = tr(s);
+    if tr_ != s {
+        t.push(' ');
+        t.push_str(&dobra(&tr_));
+    }
+}
+fn palavras_busca(q: &str) -> Vec<String> {
+    dobra(q).split(|c: char| !c.is_alphanumeric() && c != '+').filter(|p| !p.is_empty()).map(str::to_string).collect()
+}
+/// a palavra está no texto, com tolerância a um erro de digitação (troca, falta ou sobra de uma letra)
+fn contem_aprox(texto: &str, p: &str) -> bool {
+    if texto.contains(p) {
+        return true;
+    }
+    if p.chars().count() < 4 {
+        return false; // palavras curtas: sem tolerância, casaria demais
+    }
+    texto.split(|c: char| !c.is_alphanumeric()).any(|t| perto(t, p))
+}
+/// duas palavras a uma edição de distância (no máximo)
+fn perto(t: &str, p: &str) -> bool {
+    let a: Vec<char> = t.chars().collect();
+    let b: Vec<char> = p.chars().collect();
+    if a.len().abs_diff(b.len()) > 1 {
+        return false;
+    }
+    let (s, l) = if a.len() <= b.len() { (&a, &b) } else { (&b, &a) };
+    let (mut i, mut j, mut erros) = (0, 0, 0);
+    while i < s.len() && j < l.len() {
+        if s[i] == l[j] {
+            i += 1;
+            j += 1;
+            continue;
+        }
+        if erros == 1 {
+            return false;
+        }
+        erros += 1;
+        if s.len() == l.len() && i + 1 < s.len() && j + 1 < l.len() && s[i] == l[j + 1] && s[i + 1] == l[j] {
+            // duas letras trocadas contam como um erro
+            i += 2;
+            j += 2;
+        } else if s.len() == l.len() {
+            i += 1;
+            j += 1;
+        } else {
+            j += 1; // falta uma letra
+        }
+    }
+    if l.len() - j > 0 {
+        erros += 1;
+    }
+    erros <= 1
+}
+fn casa_aprox(palavras: &[String], texto: &str) -> bool {
+    palavras.iter().all(|p| contem_aprox(texto, p))
+}
+/// subpáginas que não estão na barra lateral: (id do painel, caminho até a página)
+fn subpaginas() -> Vec<(&'static str, Vec<(&'static str, fn() -> Page)>)> {
+    use crate::paginas as p;
+    let mut v: Vec<(&'static str, Vec<(&'static str, fn() -> Page)>)> = vec![
+        // Geral
+        ("geral", vec![("Sobre", p::sobre)]),
+        ("geral", vec![("Atualização de Software", p::atualizacao)]),
+        ("geral", vec![("Aplicativos", crate::w_apps::pagina)]),
+        ("geral", vec![("Itens de Início", p::inicio)]),
+        ("geral", vec![("Idioma e Região", crate::w_hora::idioma_regiao)]),
+        ("geral", vec![("Data e Hora", crate::w_hora::data_hora)]),
+        ("geral", vec![("AirDrop e Continuidade", crate::w_mac::airdrop)]),
+        ("geral", vec![("Preenchimento Automático e Senhas", crate::w_mac::senhas)]),
+        ("geral", vec![("Compartilhamento", crate::w_mac::compartilhamento)]),
+        ("geral", vec![("Atualização de Software", p::atualizacao), ("Desinstalar atualizações", crate::w_update::desinstalar)]),
+        ("geral", vec![("Atualização de Software", p::atualizacao), ("Atualizações opcionais", crate::w_update::opcionais)]),
+        ("geral", vec![("Atualização de Software", p::atualizacao), ("Histórico de Atualizações", crate::w_update::historico)]),
+        ("geral", vec![("Atualização de Software", p::atualizacao), ("Opções Avançadas", crate::w_update::opcoes)]),
+        // Exibição e telas
+        ("aparencia", vec![("Transparência e Efeitos", crate::paginas2::transparencia_efeitos)]),
+        ("telas", vec![("Gráficos", crate::w_tela::graficos)]),
+        // Mesa e Dock
+        ("dock", vec![("Personalizar o Dock", crate::paginas3::personalizar_dock)]),
+        ("dock", vec![("Personalizar a Mesa", crate::paginas3::personalizar_mesa)]),
+        ("dock", vec![("Organizador Visual", crate::paginas3::personalizar_palco)]),
+        // Rede
+        ("wifi", vec![("Redes Conhecidas", crate::w_rede::redes_conhecidas)]),
+        ("rede", vec![("Proxies", crate::w_rede::proxies)]),
+        // Mouse
+        ("mouse", vec![("Mouse avançado", crate::mouse::advanced)]),
+        ("mouse", vec![("Hardware do mouse", crate::mouse::hardware)]),
+        // Experimental
+        ("experimental", vec![("Apps sem os botões do Mac", crate::excluidas::pagina)]),
+        ("experimental", vec![("Compatibilidade por app", crate::excluidas::compatibility)]),
+    ];
+    for (t, f) in crate::acessibilidade::subpaginas() {
+        v.push(("acessibilidade", vec![(t, f)]));
+    }
+    // As páginas de permissão por app (Privacidade > Câmera etc.) ficam de fora: custam ~1 s
+    // para montar e são listas de apps - o painel Privacidade já entra no índice inteiro.
+    v
+}
+fn fontes_monta() {
+    let f = FONTES.get();
+    f.clear();
+    for (i, it) in sidebar_items().iter().enumerate() {
+        if it.id == "conta" {
+            continue;
+        }
+        f.push(FonteBusca { raiz: i, caminho: Vec::new() });
+    }
+    for (raiz, caminho) in subpaginas() {
+        let i = sidebar_index_for(raiz);
+        if i >= 0 && !caminho.is_empty() {
+            f.push(FonteBusca { raiz: i as usize, caminho });
+        }
+    }
+    // cada subpágina logo depois do painel dela na lista de resultados
+    f.sort_by_key(|x| x.raiz);
+}
+fn painel_monta(k: usize) -> BuscaPainel {
+    let fonte = FONTES.get()[k].clone();
+    let it = &sidebar_items()[fonte.raiz];
+    let mut nome = String::new();
+    dobra_mais(&mut nome, &it.name);
+    dobra_mais(&mut nome, &it.keywords);
+    for (t, _) in &fonte.caminho {
+        dobra_mais(&mut nome, t);
+    }
+    let pg = match fonte.caminho.last() {
+        None => (it.build)(),
+        Some((_, f)) => f(),
+    };
+    let mut linhas = Vec::new();
+    for (gi, g) in pg.groups.iter().enumerate() {
+        for (ri, r) in g.rows.iter().enumerate() {
+            let mut grupo_d = String::new();
+            dobra_mais(&mut grupo_d, &g.title);
+            let mut rotulo_d = String::new();
+            dobra_mais(&mut rotulo_d, &r.label);
+            let mut resto_d = String::new();
+            dobra_mais(&mut resto_d, &g.subtitle);
+            dobra_mais(&mut resto_d, &r.detail);
+            dobra_mais(&mut resto_d, &r.button);
+            for o in &r.options {
+                dobra_mais(&mut resto_d, o);
+            }
+            if grupo_d.trim().is_empty() && rotulo_d.trim().is_empty() && resto_d.trim().is_empty() {
+                continue;
+            }
+            // linha sem rótulo (as Custom desenham o texto por conta própria): usa o título do grupo
+            let rotulo = if r.label.is_empty() {
+                if g.title.is_empty() { it.name.clone() } else { g.title.clone() }
+            } else {
+                r.label.clone()
+            };
+            linhas.push(BuscaLinha { gi, ri, grupo: g.title.clone(), rotulo, rotulo_d, grupo_d, resto_d });
+        }
+    }
+    BuscaPainel { nome, linhas }
+}
+/// monta o índice inteiro: os painéis da barra lateral e as subpáginas conhecidas
+fn indice_monta() {
+    fontes_monta();
+    let mut cache: Vec<Option<BuscaPainel>> = Vec::new();
+    for k in 0..FONTES.get().len() {
+        cache.push(Some(painel_monta(k)));
+    }
+    // o nome de cada painel da barra lateral (o primeiro de cada raiz)
+    let mut nomes = vec![String::new(); sidebar_items().len()];
+    for k in 0..FONTES.get().len() {
+        let raiz = FONTES.get()[k].raiz;
+        if FONTES.get()[k].caminho.is_empty() {
+            nomes[raiz] = cache[k].as_ref().map(|p| p.nome.clone()).unwrap_or_default();
+        }
+    }
+    *INDICE.get() = cache;
+    *NOME_RAIZ.get() = nomes;
+}
+fn indice_limpa() {
+    *INDICE.get() = Vec::new();
+    *FONTES.get() = Vec::new();
+    *NOME_RAIZ.get() = Vec::new();
+    RESULTADOS.get().clear();
+}
+/// nome mostrado do painel de uma fonte (o último título do caminho)
+fn nome_da_fonte(k: usize) -> String {
+    let f = &FONTES.get()[k];
+    match f.caminho.last() {
+        None => sidebar_items()[f.raiz].name.clone(),
+        Some((t, _)) => t.to_string(),
+    }
+}
+fn icone_da_fonte(k: usize) -> (u16, u32) {
+    let it = &sidebar_items()[FONTES.get()[k].raiz];
+    (it.glyph, it.color)
+}
+/// abre o resultado n: vai para o painel (e as subpáginas), rola até a linha e a deixa piscando.
+/// A busca continua escrita (e a barra lateral filtrada) - editar o campo volta para a lista.
+fn abrir_resultado(n: usize) {
+    let Some(r) = RESULTADOS.get().get(n) else { return };
+    let (fonte, gi, ri) = (r.fonte, r.gi, r.ri);
+    let Some(f) = FONTES.get().get(fonte).cloned() else { return };
+    a().busca_resultados = false;
+    *RESULTADO_SEL.get() = None;
+    if a().hist_at >= 0 {
+        let at = a().hist_at;
+        a().hist.truncate((at + 1) as usize);
+        a().hist.push(Entry { side: f.raiz as i32, stack: Vec::new() });
+        a().hist_at += 1;
+    }
+    show_page();
+    for (t, fun) in f.caminho.clone() {
+        push(t, Rc::new(fun));
+    }
+    a().scroll_s.snap(0.0);
+    *ROLA_PARA_LINHA.get() = Some((gi, ri));
+    *DESTAQUE.get() = Some((std::time::Instant::now(), gi, ri));
+    set_setting("ajustes_pagina", &sidebar_items()[f.raiz].id);
+    *ULTIMO_RESULTADO.get() = Some(n);
+    anota_busca();
+    invalidate();
+}
+/// (grupo, linha) do resultado n dentro da página de resultados
+fn resultado_linha(n: usize) -> Option<(usize, usize)> {
+    // a primeira caixa é a dos filtros, quando existe
+    let gi0 = usize::from(!GRUPOS_RESULTADO.get().is_empty());
+    let mut grupos: Vec<usize> = Vec::new();
+    let mut contagem: Vec<usize> = Vec::new();
+    for k in 0..RESULTADOS.get().len() {
+        let fonte = RESULTADOS.get()[k].fonte;
+        let pos = match grupos.iter().position(|f| *f == fonte) {
+            Some(i) => i,
+            None => {
+                grupos.push(fonte);
+                contagem.push(0);
+                grupos.len() - 1
+            }
+        };
+        if k == n {
+            return Some((gi0 + pos, contagem[pos]));
+        }
+        contagem[pos] += 1;
+    }
+    None
+}
+/// escolhe o resultado n (setas): redesenha a lista com ele marcado e rola até ele
+fn seleciona_resultado(n: usize) {
+    if RESULTADOS.get().is_empty() {
+        return;
+    }
+    let n = n.min(RESULTADOS.get().len() - 1);
+    *RESULTADO_SEL.get() = Some(n);
+    let mut p = pagina_resultados();
+    p.title = tr("Resultados");
+    a().page = Rc::new(p);
+    if let Some((gi, ri)) = resultado_linha(n) {
+        *ROLA_PARA_LINHA.get() = Some((gi, ri));
+    }
+    invalidate();
+}
+fn pagina_resultados() -> Page {
+    let mut p = Page::default();
+    p.refresh_when_idle = Some(Rc::new(|| false)); // rolar não pode refazer a página (voltava ao topo)
+    let palavras = palavras_busca(&a().search.string());
+    let sel = *RESULTADO_SEL.get();
+    if !GRUPOS_RESULTADO.get().is_empty() {
+        // os filtros por família, no alto dos resultados
+        let mut rr = Row::default();
+        rr.kind = Kind::Custom;
+        rr.no_line = true;
+        rr.height_for_width = Some(Rc::new(|w_: f32| altura_chips(w_)));
+        rr.draw = Some(Rc::new(|c: &Ctx, r: RectF| desenha_chips(c, r)));
+        rr.click_at = Some(Rc::new(|p: Ponto, r: RectF| clica_chips(p, r)));
+        let mut grupo = Group::default();
+        grupo.boxed = false;
+        grupo.rows.push(rr);
+        p.groups.push(grupo);
+    }
+    // agrupa por painel mantendo a ordem de pertinência (o primeiro grupo é o do melhor resultado)
+    let mut grupos: Vec<(usize, Vec<Row>)> = Vec::new();
+    for (n, r) in RESULTADOS.get().iter().enumerate() {
+        let (icone, cor) = icone_da_fonte(r.fonte);
+        let pagina = nome_da_fonte(r.fonte);
+        let mut row = Row { kind: Kind::Link, label: r.rotulo.clone(), icon: icone, icon_color: cor, ..Default::default() };
+        row.detail = if r.grupo.is_empty() { tr(&pagina) } else { format!("{} › {}", tr(&pagina), tr(&r.grupo)) };
+        row.realce = palavras.clone();
+        row.sel = sel == Some(n);
+        row.click = Some(Rc::new(move || abrir_resultado(n)));
+        match grupos.iter_mut().find(|(f, _)| *f == r.fonte) {
+            Some((_, rows)) => rows.push(row),
+            None => grupos.push((r.fonte, vec![row])),
+        }
+    }
+    for (f, rows) in grupos {
+        p.groups.push(g(rows, &nome_da_fonte(f), ""));
+    }
+    if p.groups.is_empty() {
+        p.groups.push(g(vec![note("Nenhum resultado")], "", ""));
+    }
+    p
+}
+// ================= filtros da busca
+/// família escolhida nos resultados (-1 = todas)
+static FILTRO: Global<i32> = Global::new(-1);
+/// resultados por família, para desenhar os botões de filtro
+static GRUPOS_RESULTADO: Global<Vec<(i32, usize)>> = Global::new(Vec::new());
+/// o texto da última busca (mudar o texto zera o filtro)
+static ULTIMA_BUSCA: Global<String> = Global::new(String::new());
+fn grupo_da_fonte(k: usize) -> i32 {
+    sidebar_items()[FONTES.get()[k].raiz].group
+}
+/// os botões de filtro: "Tudo" e as famílias com resultado (quebrados em linhas)
+fn chips_layout(r: RectF) -> Vec<(i32, RectF)> {
+    let mut chips: Vec<(i32, String)> = vec![(-1, tr("Tudo"))];
+    for (g_, n) in GRUPOS_RESULTADO.get().iter() {
+        chips.push((*g_, format!("{} ({n})", tr(crate::paginas3::grupo_nome(*g_)))));
+    }
+    let mut out = Vec::new();
+    let (mut x, mut y) = (r.left + 2.0, r.top + 2.0);
+    let h = 24.0;
+    for (id, rotulo) in chips {
+        let w_ = text_width_literal(&rotulo, &a().f.small_center) + 22.0;
+        if x + w_ > r.right - 2.0 && x > r.left + 2.0 {
+            x = r.left + 2.0;
+            y += h + 6.0;
+        }
+        out.push((id, rf(x, y, x + w_, y + h)));
+        x += w_ + 6.0;
+    }
+    out
+}
+fn altura_chips(w_: f32) -> f32 {
+    chips_layout(rf(0.0, 0.0, w_, 1000.0)).iter().map(|(_, r)| r.bottom).fold(0.0, f32::max) + 6.0
+}
+fn desenha_chips(c: &Ctx, r: RectF) {
+    let cur = *FILTRO.get();
+    for (id, cr) in chips_layout(r) {
+        let ativo = id == cur;
+        unsafe {
+            fill_rr(c, cr, 12.0, if ativo { c.accent } else if c.dark { col(1.0, 1.0, 1.0, 0.08) } else { col(0.0, 0.0, 0.0, 0.05) });
+        }
+        let rotulo = if id < 0 {
+            tr("Tudo")
+        } else {
+            let n = GRUPOS_RESULTADO.get().iter().find(|(g_, _)| *g_ == id).map(|(_, n)| *n).unwrap_or(0);
+            format!("{} ({n})", tr(crate::paginas3::grupo_nome(id)))
+        };
+        text_literal(c, &rotulo, cr, &a().f.small_center.clone(), if ativo { col(1.0, 1.0, 1.0, 1.0) } else { c.text });
+    }
+}
+fn clica_chips(p: Ponto, r: RectF) {
+    for (id, cr) in chips_layout(r) {
+        if inr(&cr, p) {
+            *FILTRO.get() = id;
+            atualiza_busca();
             return;
         }
-        t.push(' ');
-        t.push_str(s);
-        let tr_ = tr(s);
-        if tr_ != s {
-            t.push(' ');
-            t.push_str(&tr_);
-        }
-    };
-    let pg = (items[i].build)();
-    for g in &pg.groups {
-        add(&g.title);
-        add(&g.subtitle);
-        for r in &g.rows {
-            add(&r.label);
-            add(&r.detail);
-            add(&r.button);
-            for o in &r.options {
-                add(o);
-            }
+    }
+}
+/// quanto a linha casa com as palavras: o título da linha vale mais que o do grupo, que vale mais que o resto
+fn pontua(palavras: &[String], l: &BuscaLinha) -> Option<i32> {
+    let mut pts = 0;
+    for p in palavras {
+        if l.rotulo_d.contains(p.as_str()) {
+            pts += 10 + if l.rotulo_d.starts_with(p.as_str()) { 5 } else { 0 };
+        } else if l.grupo_d.contains(p.as_str()) {
+            pts += 4;
+        } else if l.resto_d.contains(p.as_str()) {
+            pts += 1;
+        } else if contem_aprox(&l.rotulo_d, p) {
+            pts += 6;
+        } else if contem_aprox(&l.grupo_d, p) {
+            pts += 2;
+        } else if contem_aprox(&l.resto_d, p) {
+            pts += 1;
+        } else {
+            return None;
         }
     }
-    let t = t.to_lowercase();
-    SIDE_TEXTO.get()[i] = Some(t.clone());
-    t
+    Some(pts)
 }
-fn update_side_visible() {
-    let q = a().search.string().to_lowercase();
+/// refaz o filtro da barra lateral e os resultados; com a busca vazia, volta para a página aberta
+fn atualiza_busca() {
+    let q = a().search.string().to_string();
+    let palavras = palavras_busca(&q);
+    let vazia = palavras.is_empty();
     let n = sidebar_items().len();
+    if q != *ULTIMA_BUSCA.get() {
+        *FILTRO.get() = -1; // texto novo: volta para "tudo"
+        *ULTIMA_BUSCA.get() = q.clone();
+    }
+    if !vazia && INDICE.get().is_empty() {
+        indice_monta();
+    }
+    let indice = INDICE.get();
+    RESULTADOS.get().clear();
+    if !vazia {
+        for (k, p) in indice.iter().enumerate() {
+            let Some(p) = p else { continue };
+            for l in &p.linhas {
+                if let Some(pts) = pontua(&palavras, l) {
+                    RESULTADOS.get().push(Resultado { fonte: k, gi: l.gi, ri: l.ri, pts, rotulo: l.rotulo.clone(), grupo: l.grupo.clone() });
+                }
+            }
+        }
+        // o mais pertinente primeiro; no empate fica a ordem dos painéis e das linhas
+        RESULTADOS.get().sort_by(|a, b| b.pts.cmp(&a.pts));
+    }
+    // a barra lateral mostra os painéis com resultado (ou com o nome casando)
+    let mut tem = vec![false; n];
+    for k in 0..RESULTADOS.get().len() {
+        let fonte = RESULTADOS.get()[k].fonte;
+        if let Some(f) = FONTES.get().get(fonte) {
+            tem[f.raiz] = true;
+        }
+    }
+    let nomes = NOME_RAIZ.get();
     a().side_visible = (0..n)
         .filter(|&i| sidebar_items()[i].id != "conta") // é o cabeçalho da conta, no topo
-        .filter(|&i| {
-            if q.is_empty() {
-                return true;
-            }
-            let it = &sidebar_items()[i];
-            let base = format!("{} {} {}", it.name, tr(&it.name), it.keywords).to_lowercase();
-            base.contains(&q) || texto_do_painel(i).contains(&q)
-        })
+        .filter(|&i| vazia || tem[i] || nomes.get(i).is_some_and(|s| casa_aprox(&palavras, s)))
         .collect();
+    // as famílias com resultado (os botões de filtro) e o filtro escolhido
+    GRUPOS_RESULTADO.get().clear();
+    for g_ in 0..8 {
+        let c_ = (0..RESULTADOS.get().len()).filter(|&k| grupo_da_fonte(RESULTADOS.get()[k].fonte) == g_).count();
+        if c_ > 0 {
+            GRUPOS_RESULTADO.get().push((g_, c_));
+        }
+    }
+    let filtro = *FILTRO.get();
+    if filtro >= 0 {
+        RESULTADOS.get().retain(|r| grupo_da_fonte(r.fonte) == filtro);
+    }
+    *RESULTADO_SEL.get() = None;
+    a().busca_resultados = !vazia;
+    if !vazia && !leo() {
+        a().scroll_s.snap(0.0);
+    }
+    show_page();
 }
 
 // ================= Layout do conteúdo
@@ -1721,6 +2329,10 @@ fn draw_row(c: &Ctx, r: &Row, rr_: RectF, gi: usize, ri: usize) {
         a().hits.push(hit(H::Custom, rr_, gi_, ri_));
         return;
     }
+    if r.sel {
+        // linha escolhida na lista de resultados da busca
+        unsafe { fill_rr(c, rf(rr_.left + 2.0, rr_.top + 1.0, rr_.right - 2.0, rr_.bottom - 1.0), 6.0, if c.dark { col(c.accent.r, c.accent.g, c.accent.b, 0.3) } else { col(c.accent.r, c.accent.g, c.accent.b, 0.18) }) };
+    }
     if r.icon != 0 {
         let cy = if r.detail.is_empty() { (rr_.top + rr_.bottom) / 2.0 } else { rr_.top + 21.0 };
         let sym = symbol_for(&r.label);
@@ -1870,15 +2482,15 @@ fn draw_row(c: &Ctx, r: &Row, rr_: RectF, gi: usize, ri: usize) {
         }
         if r.detail.is_empty() {
             let bottom = if r.kind == Kind::Slider && r.has_def { rr_.top + a().m.row_h } else { rr_.bottom };
-            text(c, &r.label, rf(x, rr_.top, right.max(x + 40.0), bottom), &body, tx);
+            row_texto(c, r, &r.label, rf(x, rr_.top, right.max(x + 40.0), bottom), &body, tx);
         } else {
-            text(c, &r.label, rf(x, rr_.top + 10.0, right.max(x + 40.0), rr_.top + 28.0), &body, tx);
+            row_texto(c, r, &r.label, rf(x, rr_.top + 10.0, right.max(x + 40.0), rr_.top + 28.0), &body, tx);
             let small = a().f.small.clone();
             let (topo, reserva) = detail_box(r);
             let dr = rr_.right - 10.0 - reserva;
             let h = text_height(&r.detail, &small, dr - x);
             let _ = small.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-            text(c, &r.detail, rf(x, rr_.top + topo, dr, rr_.top + topo + h + 2.0), &small, tx2);
+            row_texto(c, r, &r.detail, rf(x, rr_.top + topo, dr, rr_.top + topo + h + 2.0), &small, tx2);
             let _ = small.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         }
     }
@@ -1987,7 +2599,12 @@ fn draw_search(c: &Ctx, pal: &Pal) {
             text(c, &g1(0xE721), rf(sr.left + 4.0, sr.top, sr.left + 24.0, sr.bottom), &c.glyph_small, pal.text2);
         }
     }
-    let tr_ = rf(sr.left + if !a().tahoe && !leo() && !leo_theme() { 27.0 } else { 26.0 }, sr.top, sr.right - 8.0, sr.bottom);
+    let badge = if a().search.is_empty() { None } else { Some(RESULTADOS.get().len().to_string()) };
+    let badge_w = badge.as_ref().map(|s| text_width_literal(s, &a().f.small_center) + 16.0).unwrap_or(0.0);
+    // a cruz de limpar, à direita do campo
+    let limpar = !a().search.is_empty();
+    let x_w = if limpar { 20.0 } else { 0.0 };
+    let tr_ = rf(sr.left + if !a().tahoe && !leo() && !leo_theme() { 27.0 } else { 26.0 }, sr.top, sr.right - 8.0 - badge_w - x_w, sr.bottom);
     if a().search.is_empty() && !a().search_focus {
         text(c, "Buscar", tr_, &a().f.body.clone(), pal.text3);
     } else {
@@ -1996,12 +2613,64 @@ fn draw_search(c: &Ctx, pal: &Pal) {
         draw_field(c, &mut f, &a().f.body.clone(), tr_, pal.text, col(c.accent.r, c.accent.g, c.accent.b, 0.35), caret);
         a().search = f;
     }
+    if let Some(s) = badge {
+        // quantos resultados a busca achou, à direita do campo
+        text_literal(c, &s, rf(sr.right - 8.0 - badge_w - x_w + 4.0, sr.top, sr.right - 8.0 - x_w, sr.bottom), &a().f.small_center.clone(), pal.text3);
+    }
+    if limpar {
+        let (cx, cy) = (sr.right - 16.0, (sr.top + sr.bottom) / 2.0);
+        unsafe { c.br.SetColor(&pal.text2) };
+        line(c, cx - 3.5, cy - 3.5, cx + 3.5, cy + 3.5, 1.4);
+        line(c, cx - 3.5, cy + 3.5, cx + 3.5, cy - 3.5, 1.4);
+        a().hits.push(hit(H::SearchLimpar, rf(cx - 10.0, cy - 10.0, cx + 10.0, cy + 10.0), -1, -1));
+    }
     a().hits.push(hit(H::Search, sr, -1, -1));
 }
 fn sidebar_clip(m: M, hh: f32) -> RectF {
     let top = m.search_y + SEARCH_H + 6.0;
     let bottom = hh - if a().tahoe && !golden() { 9.0 } else { 0.0 };
     rf(0.0, top, m.side_w, bottom.max(top))
+}
+
+// ================= buscas recentes
+/// últimas buscas feitas (texto), a mais recente na frente
+static BUSCAS: Global<Vec<String>> = Global::new(Vec::new());
+fn anota_busca() {
+    let q = a().search.string().trim().to_string();
+    if q.is_empty() {
+        return;
+    }
+    let b = BUSCAS.get();
+    b.retain(|x| *x != q);
+    b.insert(0, q);
+    b.truncate(5);
+}
+/// a lista das últimas buscas, embaixo do campo quando ele está vazio e com o foco
+fn draw_buscas_recentes(c: &Ctx, pal: &Pal) {
+    if leo() || !a().search_focus || !a().search.is_empty() || BUSCAS.get().is_empty() {
+        return;
+    }
+    let m = a().m;
+    let n = BUSCAS.get().len().min(5);
+    let topo = m.search_y + SEARCH_H + 6.0;
+    let r = rf(10.0, topo, m.side_w - 10.0, topo + n as f32 * 26.0 + 8.0);
+    unsafe {
+        fill_rr(c, r, 8.0, if c.dark { col(0.16, 0.16, 0.17, 0.98) } else { col(1.0, 1.0, 1.0, 0.98) });
+        stroke_rr(c, inflate(r, -0.5), 8.0, pal.group_line, 1.0);
+    }
+    let mut y = topo + 4.0;
+    for (i, q) in BUSCAS.get().iter().take(5).enumerate() {
+        let rr = rf(r.left + 4.0, y, r.right - 4.0, y + 26.0);
+        a().hits.push(hit(H::BuscaRecente, rr, i as i32, -1));
+        let lupa = rf(rr.left + 6.0, rr.top + 7.0, rr.left + 20.0, rr.bottom - 7.0);
+        unsafe {
+            if !simbolo::draw(&c.rt, "magnifyingglass", lupa, &brush(c)) {
+                text(c, &g1(0xE721), rf(rr.left + 2.0, rr.top, rr.left + 24.0, rr.bottom), &a().f.glyph_small.clone(), pal.text2);
+            }
+        }
+        text(c, q, rf(rr.left + 26.0, rr.top, rr.right - 6.0, rr.bottom), &a().f.body.clone(), pal.text);
+        y += 26.0;
+    }
 }
 
 fn draw_sidebar(c0: &Ctx, pal: &Pal, hh: f32) {
@@ -2131,6 +2800,7 @@ fn draw_sidebar(c0: &Ctx, pal: &Pal, hh: f32) {
     }
     draw_lights(c0);
     draw_search(c0, pal);
+    draw_buscas_recentes(c0, pal);
 }
 
 // ================= Folha (sheet)
@@ -2719,6 +3389,7 @@ fn render_pagina(rt: &ID2D1RenderTarget) {
         let mut y = (if golden() { 64.5 } else { m.tool_h + 6.0 }) - rolo_px();
         let page = Rc::clone(&a().page);
         let (bold_f, small_f) = (a().f.bold.clone(), a().f.small.clone());
+        let mut alvo_rola: Option<f32> = None;
         for (gi, g) in page.groups.iter().enumerate() {
             if golden() && !g.title.is_empty() && g.subtitle.is_empty() {
                 // macOS 27: 57,5 entre as caixas, com o título em negrito centrado a 39,5 da caixa de cima
@@ -2779,10 +3450,22 @@ fn render_pagina(rt: &ID2D1RenderTarget) {
             for (ri, r) in g.rows.iter().enumerate() {
                 let rh = row_height(r, wd);
                 let rr_ = rf(x0, ry, x1, ry + rh);
+                if ROLA_PARA_LINHA.get().as_ref().is_some_and(|t| *t == (gi, ri)) {
+                    alvo_rola = Some(ry);
+                }
                 if rr_.bottom > clip_top - 50.0 && rr_.top < sh + 50.0 {
                     if ri > 0 && g.boxed && !r.no_line {
                         cc.br.SetColor(&pal.line);
                         rt_c.FillRectangle(&rf(x0 + 10.0, ry - 0.5, x1 - 10.0, ry + 0.5), &cc.br);
+                    }
+                    // a linha que veio de um resultado da busca pisca por alguns segundos
+                    if let Some((t0, dgi, dri)) = *DESTAQUE.get() {
+                        if (dgi, dri) == (gi, ri) {
+                            let s = t0.elapsed().as_secs_f32();
+                            let k = if s < 1.2 { 1.0 } else { (1.0 - (s - 1.2) / 1.4).max(0.0) };
+                            let ac = accent();
+                            fill_rr(&cc, rf(rr_.left + 2.0, rr_.top + 1.0, rr_.right - 2.0, rr_.bottom - 1.0), 7.0, col(ac.r, ac.g, ac.b, 0.2 * k));
+                        }
                     }
                     draw_row(&cc, r, rr_, gi, ri);
                 }
@@ -2791,6 +3474,12 @@ fn render_pagina(rt: &ID2D1RenderTarget) {
             y += gh;
         }
         a().content_h = y + rolo_px() + 20.0 - m.tool_h;
+        if let Some(linha_y) = alvo_rola {
+            // abriu um resultado da busca: a linha escolhida fica visível perto do alto
+            *ROLA_PARA_LINHA.get() = None;
+            a().scroll_s.snap((linha_y - m.tool_h - 60.0).max(0.0).min(max_scroll()));
+            invalidate();
+        }
         rt_c.PopAxisAlignedClip();
         if let (Some(_), Some(d)) = (&cdc, &main_dc) {
             comum::tahoe::scene_end(0);
@@ -3050,7 +3739,7 @@ fn click(p: Ponto) {
         // Leopard: "Mostrar Todos" (a grade de painéis)
         a().leo_all = true;
         a().search.set_text("", false);
-        update_side_visible();
+        atualiza_busca();
         a().scroll_s.snap(0.0);
         invalidate();
         return;
@@ -3081,6 +3770,24 @@ fn click(p: Ponto) {
             a().caret_at = unsafe { GetTickCount() };
             let tf = if leo() { a().f.lf.clone() } else { a().f.body.clone() };
             a().search.click(dw(), &tf, p, false);
+            unsafe {
+                SetTimer(hw, T_CARET, 530, None);
+            }
+        }
+        H::BuscaRecente => {
+            if let Some(q) = BUSCAS.get().get(h.a as usize).cloned() {
+                a().search.set_text(&q, false);
+                a().search_focus = true;
+                atualiza_busca();
+                unsafe {
+                    SetTimer(hw, T_CARET, 530, None);
+                }
+            }
+        }
+        H::SearchLimpar => {
+            a().search.set_text("", false);
+            a().search_focus = true;
+            atualiza_busca();
             unsafe {
                 SetTimer(hw, T_CARET, 530, None);
             }
@@ -3201,6 +3908,14 @@ fn step_anims() -> bool {
     let duration = if a().tahoe { 0.45 } else { 0.15 };
     a().toggle_anim.retain(|_, (start, _)| now.duration_since(*start).as_secs_f32() < duration);
     more |= !a().toggle_anim.is_empty();
+    // a linha aberta pela busca pisca por uns segundos (o quadro seguinte apaga o resto)
+    if let Some((t0, _, _)) = *DESTAQUE.get() {
+        if now.duration_since(t0).as_secs_f32() < 2.6 {
+            more = true;
+        } else {
+            *DESTAQUE.get() = None;
+        }
+    }
     more
 }
 fn snap_anims() {
@@ -3689,7 +4404,14 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                             // Armazenamento (!41) e as páginas com refresh_when_idle (!44) não se refazem a cada tique
                             let idle_refresh = !storage::is_page(&a().page.title) && a().page.refresh_when_idle.as_ref().is_none_or(|refresh| refresh());
                             if settings_changed || theme_changed || dark_changed || idle_refresh {
-                                show_page();
+                                if settings_changed || theme_changed {
+                                    indice_limpa(); // a busca lê os textos que os ajustes mudam
+                                }
+                                if a().busca_resultados {
+                                    atualiza_busca();
+                                } else {
+                                    show_page();
+                                }
                                 invalidate();
                             } else if storage::sense_changed(&a().page.title) {
                                 invalidate();
@@ -3745,19 +4467,35 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     if v == VK_ESCAPE {
                         a().search.set_text("", false);
                         a().search_focus = false;
-                        update_side_visible();
+                        atualiza_busca();
                         invalidate();
                         return LRESULT(0);
                     }
                     if v == VK_RETURN {
-                        if let Some(&i) = a().side_visible.first() {
+                        // abre o resultado escolhido (setas); sem escolha, o primeiro resultado
+                        let escolhido = if a().busca_resultados { RESULTADO_SEL.get().or(if RESULTADOS.get().is_empty() { None } else { Some(0) }) } else { None };
+                        if let Some(n) = escolhido {
+                            abrir_resultado(n);
+                        } else if let Some(&i) = a().side_visible.first() {
                             select_side(i);
+                        }
+                        return LRESULT(0);
+                    }
+                    if (v == VK_UP || v == VK_DOWN) && a().busca_resultados {
+                        // anda pela lista de resultados sem sair do campo
+                        let n = RESULTADOS.get().len() as i32;
+                        if n > 0 {
+                            let novo = match *RESULTADO_SEL.get() {
+                                None => if v == VK_DOWN { 0 } else { n - 1 },
+                                Some(c) => (c as i32 + if v == VK_DOWN { 1 } else { -1 }).clamp(0, n - 1),
+                            };
+                            seleciona_resultado(novo as usize);
                         }
                         return LRESULT(0);
                     }
                     if a().search.on_key(k, shift, ctrl) {
                         a().caret_at = GetTickCount();
-                        update_side_visible();
+                        atualiza_busca();
                         invalidate();
                     }
                     return LRESULT(0);
@@ -3776,6 +4514,18 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     return LRESULT(0);
                 }
                 if v == VK_UP || v == VK_DOWN {
+                    if a().busca_resultados {
+                        // anda pela lista de resultados
+                        let n = RESULTADOS.get().len() as i32;
+                        if n > 0 {
+                            let novo = match *RESULTADO_SEL.get() {
+                                None => if v == VK_DOWN { 0 } else { n - 1 },
+                                Some(c) => (c as i32 + if v == VK_DOWN { 1 } else { -1 }).clamp(0, n - 1),
+                            };
+                            seleciona_resultado(novo as usize);
+                        }
+                        return LRESULT(0);
+                    }
                     // anda pela barra lateral
                     let cur = if a().hist_at >= 0 { a().hist[a().hist_at as usize].side } else { -1 };
                     let vis = a().side_visible.clone();
@@ -3809,7 +4559,7 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 a().search.on_char(ch);
                 a().caret_at = GetTickCount();
-                update_side_visible();
+                atualiza_busca();
                 invalidate();
                 return LRESULT(0);
             }
@@ -3841,8 +4591,13 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             WM_APP_REBUILD => {
                 load_settings();
                 reload_theme(); // Tema trocado aqui mesmo
+                indice_limpa();
                 if a().drag.0 < 0 && !ctxmenu::is_open() {
-                    show_page();
+                    if a().busca_resultados {
+                        atualiza_busca();
+                    } else {
+                        show_page();
+                    }
                 }
                 invalidate();
                 return LRESULT(0);
@@ -3913,6 +4668,8 @@ fn foto(pasta: &str, so: Option<String>) {
         }
     };
     let rolar = std::env::args().any(|x| x == "--rolar");
+    // --resultado=<n>: abre o resultado n da busca (teste da foto, com --busca)
+    let resultado_pedido = std::env::args().find_map(|x| x.strip_prefix("--resultado=").and_then(|s| s.parse::<usize>().ok()));
     for (n, (i, id)) in ids.iter().enumerate() {
         if *i < 0 {
             println!("{id}: página não existe");
@@ -3925,6 +4682,9 @@ fn foto(pasta: &str, so: Option<String>) {
         show_page();
         if so.is_some() {
             w_mapa::abre_sub(id);
+        }
+        if let Some(k) = resultado_pedido {
+            abrir_resultado(k);
         }
         let nome = format!("{:02}-{id}", n + 1);
         println!("{nome}: {:?}", shot(&nome));
@@ -4080,6 +4840,7 @@ fn main() {
         side_h: 0.0,
         search: TextField::default(),
         search_focus: false,
+        busca_resultados: false,
         caret_at: 0,
         sheet: Sheet::default(),
         hits: Vec::new(),
@@ -4104,7 +4865,7 @@ fn main() {
         }
     }
     apply_window_theme();
-    update_side_visible();
+    atualiza_busca();
     let start = {
         let s = sidebar_index_for(&if page.is_empty() { setting("ajustes_pagina", "geral") } else { page.clone() });
         if s < 0 {
@@ -4117,6 +4878,18 @@ fn main() {
     a().hist_at = 0;
     show_page();
     a().leo_all = page.is_empty(); // Leopard: abre no Mostrar Todos, a não ser que tenham pedido um painel
+    // --foto --busca=<texto>: a foto da busca (com --pagina, a página aberta por baixo)
+    if foto_dir.is_some() {
+        if let Some(q) = args.iter().find_map(|x| x.strip_prefix("--busca=")) {
+            a().search.set_text(q, false);
+            atualiza_busca();
+            if std::env::args().any(|x| x == "--debug-busca") {
+                for (i, r) in RESULTADOS.get().iter().take(12).enumerate() {
+                    println!("{i:2} pts={:2} {:?}  [{}]", r.pts, r.rotulo, nome_da_fonte(r.fonte));
+                }
+            }
+        }
+    }
     if let Some(dir) = foto_dir {
         let so = if page.is_empty() { None } else { Some(page.clone()) };
         let faltando = args.iter().find_map(|x| x.strip_prefix("--textos-faltando=")).map(|s| s.to_string());

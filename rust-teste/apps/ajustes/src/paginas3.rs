@@ -2281,6 +2281,19 @@ pub fn sidebar_items() -> &'static mut Vec<SideItem> {
     ];
     items
 }
+/// nome de cada família da barra lateral (mostrado nos filtros da busca)
+pub fn grupo_nome(grupo: i32) -> &'static str {
+    match grupo {
+        0 => "Conexões",
+        1 => "Sistema",
+        2 => "Som e avisos",
+        3 => "Segurança",
+        4 => "Contas e apps",
+        5 => "Aparelhos",
+        6 => "Outros",
+        _ => "Outros",
+    }
+}
 /// SF Symbol usado no Ajustes do Sequoia para cada item (nome do .svg em icones\simbolos)
 pub fn symbol_for(label: &str) -> String {
     const M: &[(&str, &str)] = &[

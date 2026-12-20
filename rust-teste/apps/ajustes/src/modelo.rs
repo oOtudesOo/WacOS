@@ -102,6 +102,10 @@ pub struct Row {
     pub click_at: Option<FClickAt>,
     /// nota (paginas::note): o texto fica em `label` e a altura segue o número de linhas
     pub nota: bool,
+    /// busca: pinta a parte do rótulo/descrição que casou com estas palavras
+    pub realce: Vec<String>,
+    /// linha escolhida na lista de resultados da busca
+    pub sel: bool,
 }
 impl Default for Row {
     fn default() -> Self {
@@ -138,6 +142,8 @@ impl Default for Row {
             draw: None,
             click_at: None,
             nota: false,
+            realce: Vec::new(),
+            sel: false,
         }
     }
 }
