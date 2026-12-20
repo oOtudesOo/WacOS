@@ -281,6 +281,8 @@ enum H {
     Back,
     Fwd,
     Search,
+    SearchLimpar,
+    BuscaRecente,
     Side,
     Account,
     Row,
@@ -2178,6 +2180,7 @@ fn resultado_selecionado(i: usize, resultado: Option<&ResultadoPagina>) -> bool 
 
 fn abrir_resultado_busca(vis: ResultadosBusca, pos: usize) {
     let Some((i, resultado)) = vis.get(pos) else { return; };
+    anota_busca();
     let i = *i;
     let Some(resultado) = resultado else { select_side(i); return; };
     let consulta = Consulta::new(&a().search_query);
@@ -2835,6 +2838,46 @@ fn foco_busca_mola(foco: bool) -> f32 {
         m.0.value
     })
 }
+// ================= buscas recentes
+/// últimas buscas feitas (texto), a mais recente na frente
+static BUSCAS: Global<Vec<String>> = Global::new(Vec::new());
+fn anota_busca() {
+    let q = a().search.string().trim().to_string();
+    if q.is_empty() {
+        return;
+    }
+    let b = BUSCAS.get();
+    b.retain(|x| *x != q);
+    b.insert(0, q);
+    b.truncate(5);
+}
+/// a lista das últimas buscas, embaixo do campo quando ele está vazio e com o foco
+fn draw_buscas_recentes(c: &Ctx, pal: &Pal) {
+    if leo() || !a().search_focus || !a().search.is_empty() || BUSCAS.get().is_empty() {
+        return;
+    }
+    let m = a().m;
+    let n = BUSCAS.get().len().min(5);
+    let topo = m.search_y + SEARCH_H + 6.0;
+    let r = rf(10.0, topo, m.side_w - 10.0, topo + n as f32 * 26.0 + 8.0);
+    unsafe {
+        fill_rr(c, r, 8.0, if c.dark { col(0.16, 0.16, 0.17, 0.98) } else { col(1.0, 1.0, 1.0, 0.98) });
+        stroke_rr(c, inflate(r, -0.5), 8.0, pal.group_line, 1.0);
+    }
+    let mut y = topo + 4.0;
+    for (i, q) in BUSCAS.get().iter().take(5).enumerate() {
+        let rr = rf(r.left + 4.0, y, r.right - 4.0, y + 26.0);
+        a().hits.push(hit(H::BuscaRecente, rr, i as i32, -1));
+        let lupa = rf(rr.left + 6.0, rr.top + 7.0, rr.left + 20.0, rr.bottom - 7.0);
+        unsafe {
+            if !simbolo::draw(&c.rt, "magnifyingglass", lupa, &brush(c)) {
+                text(c, &g1(0xE721), rf(rr.left + 2.0, rr.top, rr.left + 24.0, rr.bottom), &a().f.glyph_small.clone(), pal.text2);
+            }
+        }
+        text(c, q, rf(rr.left + 26.0, rr.top, rr.right - 6.0, rr.bottom), &a().f.body.clone(), pal.text);
+        y += 26.0;
+    }
+}
 fn draw_search(c: &Ctx, pal: &Pal) {
     let m = a().m;
     let sr = if golden() {
@@ -2875,7 +2918,12 @@ fn draw_search(c: &Ctx, pal: &Pal) {
             text(c, &g1(0xE721), rf(sr.left + 4.0, sr.top, sr.left + 24.0, sr.bottom), &c.glyph_small, pal.text2);
         }
     }
-    let tr_ = rf(sr.left + if !a().tahoe && !leo() && !leo_theme() { 27.0 } else { 26.0 }, sr.top, sr.right - 8.0, sr.bottom);
+    let badge = if a().search.is_empty() { None } else { Some(a().side_visible.len().to_string()) };
+    let badge_w = badge.as_ref().map(|s| text_width_literal(s, &a().f.small_center) + 16.0).unwrap_or(0.0);
+    // a cruz de limpar, à direita do campo
+    let limpar = !a().search.is_empty();
+    let x_w = if limpar { 20.0 } else { 0.0 };
+    let tr_ = rf(sr.left + if !a().tahoe && !leo() && !leo_theme() { 27.0 } else { 26.0 }, sr.top, sr.right - 8.0 - badge_w - x_w, sr.bottom);
     if a().search.is_empty() && !a().search_focus {
         text(c, "Buscar", tr_, &a().f.body.clone(), pal.text3);
     } else {
@@ -2883,6 +2931,17 @@ fn draw_search(c: &Ctx, pal: &Pal) {
         let mut f = std::mem::take(&mut a().search);
         draw_field(c, &mut f, &a().f.body.clone(), tr_, pal.text, col(c.accent.r, c.accent.g, c.accent.b, 0.35), caret);
         a().search = f;
+    }
+    if let Some(s) = badge {
+        // quantos resultados a busca achou, à direita do campo
+        text_literal(c, &s, rf(sr.right - 8.0 - badge_w - x_w + 4.0, sr.top, sr.right - 8.0 - x_w, sr.bottom), &a().f.small_center.clone(), pal.text3);
+    }
+    if limpar {
+        let (cx, cy) = (sr.right - 16.0, (sr.top + sr.bottom) / 2.0);
+        unsafe { c.br.SetColor(&pal.text2) };
+        line(c, cx - 3.5, cy - 3.5, cx + 3.5, cy + 3.5, 1.4);
+        line(c, cx - 3.5, cy + 3.5, cx + 3.5, cy - 3.5, 1.4);
+        a().hits.push(hit(H::SearchLimpar, rf(cx - 10.0, cy - 10.0, cx + 10.0, cy + 10.0), -1, -1));
     }
     a().hits.push(hit(H::Search, sr, -1, -1));
 }
@@ -3077,6 +3136,7 @@ fn draw_sidebar(c0: &Ctx, pal: &Pal, hh: f32) {
     }
     draw_lights(c0);
     draw_search(c0, pal);
+    draw_buscas_recentes(c0, pal);
 }
 
 // ================= Folha (sheet)
@@ -4143,6 +4203,24 @@ fn click(p: Ponto) {
             a().search.click(dw(), &tf, p, false);
             unsafe {
                 SetTimer(hw, T_CARET, 530, None);
+            }
+        }
+        H::SearchLimpar => {
+            a().search.set_text("", false);
+            a().search_focus = true;
+            update_side_visible();
+            unsafe {
+                SetTimer(hw, T_CARET, 530, None);
+            }
+        }
+        H::BuscaRecente => {
+            if let Some(q) = BUSCAS.get().get(h.a as usize).cloned() {
+                a().search.set_text(&q, false);
+                a().search_focus = true;
+                update_side_visible();
+                unsafe {
+                    SetTimer(hw, T_CARET, 530, None);
+                }
             }
         }
         H::Side => abrir_resultado_busca(Rc::clone(&a().side_desenhada), h.b as usize),
@@ -5262,6 +5340,14 @@ fn main() {
     a().hist_at = 0;
     show_page();
     a().leo_all = page.is_empty(); // Leopard: abre no Mostrar Todos, a não ser que tenham pedido um painel
+    // --foto --busca=<texto>: a foto da busca (com --pagina, a página aberta por baixo)
+    if foto_dir.is_some() {
+        if let Some(q) = args.iter().find_map(|x| x.strip_prefix("--busca=")) {
+            a().search.set_text(q, false);
+            update_side_visible();
+            while avancar_indice_busca() {} // no modo foto o timer da busca não roda: monta o índice na hora
+        }
+    }
     if let Some(dir) = foto_dir {
         let so = if page.is_empty() { None } else { Some(page.clone()) };
         let faltando = args.iter().find_map(|x| x.strip_prefix("--textos-faltando=")).map(|s| s.to_string());
