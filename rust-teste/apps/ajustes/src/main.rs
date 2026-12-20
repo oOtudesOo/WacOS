@@ -2091,7 +2091,7 @@ fn searching() -> bool {
     !a().search_query.is_empty()
 }
 fn update_side_visible() {
-    let detalhada = setting("ajustes_busca_controles", "0") == "1";
+    let detalhada = setting("ajustes_busca_controles", "1") == "1";
     if a().busca_controles != detalhada {
         a().busca_controles = detalhada;
         a().foco_busca = None;
@@ -2936,6 +2936,8 @@ fn draw_search(c: &Ctx, pal: &Pal) {
         // quantos resultados a busca achou, à direita do campo
         text_literal(c, &s, rf(sr.right - 8.0 - badge_w - x_w + 4.0, sr.top, sr.right - 8.0 - x_w, sr.bottom), &a().f.small_center.clone(), pal.text3);
     }
+    // o campo inteiro primeiro: a cruz (e a lista de buscas recentes) vêm depois e ganham o clique
+    a().hits.push(hit(H::Search, sr, -1, -1));
     if limpar {
         let (cx, cy) = (sr.right - 16.0, (sr.top + sr.bottom) / 2.0);
         unsafe { c.br.SetColor(&pal.text2) };
@@ -2943,7 +2945,6 @@ fn draw_search(c: &Ctx, pal: &Pal) {
         line(c, cx - 3.5, cy + 3.5, cx + 3.5, cy - 3.5, 1.4);
         a().hits.push(hit(H::SearchLimpar, rf(cx - 10.0, cy - 10.0, cx + 10.0, cy + 10.0), -1, -1));
     }
-    a().hits.push(hit(H::Search, sr, -1, -1));
 }
 fn sidebar_clip(m: M, hh: f32) -> RectF {
     let top = m.search_y + SEARCH_H + 6.0;

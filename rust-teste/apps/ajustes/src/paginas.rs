@@ -1180,7 +1180,7 @@ fn general_page(personal: bool) -> Page {
     };
     p.groups.push(g0(vec![toggle(
         &tr_pick("Buscar controles nos Ajustes", "Search individual settings"),
-        || setting("ajustes_busca_controles", "0") == "1",
+        || setting("ajustes_busca_controles", "1") == "1",
         |v| {
             set_setting("ajustes_busca_controles", if v { "1" } else { "0" });
             crate::update_side_visible();
